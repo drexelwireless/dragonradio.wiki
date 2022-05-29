@@ -13,6 +13,7 @@ The DragonRadio tools can score reservations and diagnose common problems. Commo
  * **Cross-talk**. Reservation nodes receive transmissions from nodes that are not part of the reservation. Since DragonRadio nodes only recognize transmissions from other DragonRadio nodes, the tools will only report cross-talk from other DragonRadio nodes. Examples include the following reservations: 124672, 124671, 124664, 124663, 124640, 124639.
  * **Null RF channels**.A node will not hear any traffic from any other node, i.e., it appears to have no RF channel. Examples include the following reservations: 126189, 126187, 126179.
  * **RF channel failure in later scenario stages**. The SCE Qualification scenario has 5 distinct stages with different SNR levels. RF channels appear to fail for some nodes in later phases. Examples include the following reservations: 126182, 126183.
+ * **UHD errors/failures**. When UHD prints "x300 fw communication failure" to stderr, it usually indicates a faulty USRP. Nodes that produce this error often show extensive UHD errors before a failure. Examples of reservations with UHD errors/failures are 126281 and 126290.
 
 Cross-talk should never happen, but it is reasonable to think that the RF channel problems may be due to DragonRadio bugs. However, when these problems are observed, they are completely reproducible with the same set SRNs, and the problem *does not* occur with other sets of SRNs. For example, in reservations 126187 and 126179, both of which use SRNs 1, 3, 4, 5, 8, 9, 10, 12, 13, and 18, node 18 never receives any packets from any other node. The same exact radio image/configuration/batch job shows a near-perfect score on other groups of SRNs. 
 
@@ -26,7 +27,7 @@ docker run -it --rm \
   -v "/etc/passwd:/etc/passwd:ro" \
   -v "/etc/group:/etc/group:ro" \
   -v /colosseum/mirror:/common_logs \
-  -v ~/cache:/cache \
+  -v ~/.cache:/cache \
   -e DISPLAY \
   -v "/tmp/.X11-unix:/tmp/.X11-unix:rw" \
   mainland/dragontools:latest
@@ -45,8 +46,11 @@ There are three primary tools that can be used to diagnose reservations:
  * **`sc2-score`**. Compute SC2 scores and can produce a variety of reports. See the help (`-h`) for descriptions of the various options. The most useful flag is `--problem-flows`, which shows all traffic flows that lost points ordered by number of points lost.
  * **`plot-score`**. Plot SC2 scores. The `--plot-sore` flag will plot the Phase 3 score.
  * **`plot-radio-metric`**. Plot DragonRadio metrics. The most useful flag is `--evm`, which shows the EVM metric reported by DragonRadio for each received packet. This can help diagnose differences in RF channels and timing differences between the RF emulator and traffic generator.
+ * **`plot-events`** Plot DragonRadio events. The most useful flag is `--usrp`, which plots USRP errors.
 
 ## Tool examples
+
+### A reservation with a disconnected SRN, i.e., null RF channels
 
 Let's run basic diagnostics on reservation 126179, which seems to have a node with no RF channels.
 
@@ -61,6 +65,8 @@ Phase 3 score: 8839/8839
 ```
 
 This demonstrates that SRN 18 did not received any RF traffic. As expected, it lost a significant number of points. SRN 4 also lost an usually large number of points.
+
+### A reservation with a faulty RF channel
 
 Reservation 126182 seemed to be fully connected, but some of the RF channels appeared to fail during later stages of the scenario. We'll go straight to running the `sc2-score` tool for this reservation.
 
@@ -120,3 +126,107 @@ The rest of the nodes look like they have similar RF channels. Let's look at nod
 ![Reservation 126182 EVM, node 59](images/Reservation_126182_evm_59.png)
 
 Node 59 stopped receiving any RF traffic in stage 5. No wonder nodes 52 and 58 had trouble communicating with it in stage 5.
+
+### A reservation with a faulty (?) radio
+
+Let's start by running the standard diagnostics on reservation 126281.
+
+```
+$ sc2-diagnostics /common_logs/RESERVATION-126281
+Reservation SRNS: 34, 37, 38, 39, 41, 43, 44, 45, 46, 47
+Node 39 encountered UHD warnings
+Node 43 encountered UHD warnings
+SRN 43 lost 60 points
+SRN 47 lost 3 points
+SRN 44 lost 1 points
+SRN 38 lost 1 points
+Phase 2 score: 100/100
+Phase 3 score: 11035/11035
+```
+
+A few UHD warnings aren't out of the ordinary, but SRN 43 lost a large number of points. Let's see what's going on by plotting USRP events for all SRNs in this reservation (the `--annotate` flag will display the event description when we hover over an event):
+
+```
+$ plot-events /common_logs/RESERVATION-126181 --usrp --annotate
+```
+
+![Reservation 126181 Events](images/Events_\(Reservation_126181\).png)
+
+We see node 43 has an usually large number of USRP errors. We can zoom in:
+
+![Reservation 126181 Events, node 43](images/Events_\(Reservation_126181\)_43.png)
+
+`ERROR_CODE_OVERFLOW` errors *are* unusual--they indicate a hardware problem. SRN 43 has a lot of them, so its USRP is suspect. Let's look at the next reservation we ran that included SRN 43:
+
+```
+$ sc2-diagnostics /common_logs/RESERVATION-126290
+Reservation SRNS: 34, 37, 38, 39, 41, 43, 44, 45, 46, 47
+The following nodes encountered UHD errors: 43
+SRN 34 did not hear from the following nodes: 38, 41, 46
+SRN 37 did not hear from the following nodes: 46
+SRN 43 did not hear from the following nodes: 34, 38, 41, 46
+2022-05-29 21:27:52,304:root:ERROR:Could not open HDF5 log file /common_logs/RESERVATION-126290/dragon-radio-mainland-20220529-1d521043-srn34-RES126290/node-034/radio.h5
+Traceback (most recent call last):
+  File "/venv/lib/python3.8/site-packages/dragonradio/tools/logging/logging.py", line 613, in load
+    log = Log(path, log_collection=self)
+  File "/venv/lib/python3.8/site-packages/dragonradio/tools/logging/logging.py", line 150, in __init__
+    self.h5file = h5py.File(path, 'r')
+  File "/venv/lib/python3.8/site-packages/h5py/_hl/files.py", line 507, in __init__
+    fid = make_fid(name, mode, userblock_size, fapl, fcpl, swmr=swmr)
+  File "/venv/lib/python3.8/site-packages/h5py/_hl/files.py", line 220, in make_fid
+    fid = h5f.open(name, flags, fapl=fapl)
+  File "h5py/_objects.pyx", line 54, in h5py._objects.with_phil.wrapper
+  File "h5py/_objects.pyx", line 55, in h5py._objects.with_phil.wrapper
+  File "h5py/h5f.pyx", line 106, in h5py.h5f.open
+OSError: Unable to open file (truncated file: eof = 96, sblock->base_addr = 0, stored_eof = 2048)
+2022-05-29 21:27:52,305:root:ERROR:Could not open HDF5 log file /common_logs/RESERVATION-126290/dragon-radio-mainland-20220529-1d521043-srn37-RES126290/node-037/radio.h5
+Traceback (most recent call last):
+  File "/venv/lib/python3.8/site-packages/dragonradio/tools/logging/logging.py", line 613, in load
+    log = Log(path, log_collection=self)
+  File "/venv/lib/python3.8/site-packages/dragonradio/tools/logging/logging.py", line 150, in __init__
+    self.h5file = h5py.File(path, 'r')
+  File "/venv/lib/python3.8/site-packages/h5py/_hl/files.py", line 507, in __init__
+    fid = make_fid(name, mode, userblock_size, fapl, fcpl, swmr=swmr)
+  File "/venv/lib/python3.8/site-packages/h5py/_hl/files.py", line 220, in make_fid
+    fid = h5f.open(name, flags, fapl=fapl)
+  File "h5py/_objects.pyx", line 54, in h5py._objects.with_phil.wrapper
+  File "h5py/_objects.pyx", line 55, in h5py._objects.with_phil.wrapper
+  File "h5py/h5f.pyx", line 106, in h5py.h5f.open
+OSError: Unable to open file (truncated file: eof = 96, sblock->base_addr = 0, stored_eof = 2048)
+2022-05-29 21:27:52,306:root:ERROR:Could not open HDF5 log file /common_logs/RESERVATION-126290/dragon-radio-mainland-20220529-1d521043-srn43-RES126290/node-043/radio.h5
+Traceback (most recent call last):
+  File "/venv/lib/python3.8/site-packages/dragonradio/tools/logging/logging.py", line 613, in load
+    log = Log(path, log_collection=self)
+  File "/venv/lib/python3.8/site-packages/dragonradio/tools/logging/logging.py", line 150, in __init__
+    self.h5file = h5py.File(path, 'r')
+  File "/venv/lib/python3.8/site-packages/h5py/_hl/files.py", line 507, in __init__
+    fid = make_fid(name, mode, userblock_size, fapl, fcpl, swmr=swmr)
+  File "/venv/lib/python3.8/site-packages/h5py/_hl/files.py", line 220, in make_fid
+    fid = h5f.open(name, flags, fapl=fapl)
+  File "h5py/_objects.pyx", line 54, in h5py._objects.with_phil.wrapper
+  File "h5py/_objects.pyx", line 55, in h5py._objects.with_phil.wrapper
+  File "h5py/h5f.pyx", line 106, in h5py.h5f.open
+OSError: Unable to open file (truncated file: eof = 96, sblock->base_addr = 0, stored_eof = 2048)
+2022-05-29 21:27:52,307:root:ERROR:Could not read logs for SRN 34
+2022-05-29 21:27:52,307:root:ERROR:Could not read logs for SRN 37
+2022-05-29 21:27:53,588:root:ERROR:Could not read logs for SRN 43
+SRN 34 lost 2220 points
+SRN 38 lost 2220 points
+SRN 44 lost 2220 points
+SRN 46 lost 1665 points
+SRN 41 lost 1665 points
+SRN 47 lost 555 points
+SRN 39 lost 555 points
+Phase 2 score: 0/100
+Phase 3 score: 0/0
+```
+
+The "Unable to open file" errors happen when a DragonRadio node did not cleanly close its log file. This can happen when the radio crashes or when a thread hangs. The beginning of the output shows that SRN 43 had a UHD error. Looking in the `stderr.log` log for that SRN, we see a large number of `ERROR_CODE_OVERFLOW` errors as well as this:
+
+```
+UHD Error:
+    x300 fw communication failure #1
+    EnvironmentError: IOError: x300 fw poke32 - reply timed out
+```
+
+This indicates a likely faulty USRP or faulty network card connecting the SRN to the USRP.
